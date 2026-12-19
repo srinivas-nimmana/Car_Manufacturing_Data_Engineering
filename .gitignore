@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+*.pem
+.DS_Store
+.databricks/
+
+# Company-supplied files: keep local unless company authorizes sharing.
+data/
+docs/
+results/
