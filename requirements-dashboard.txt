@@ -1,0 +1,6 @@
+streamlit>=1.40,<2
+pandas>=2.0,<3
+plotly>=5.24,<7
+databricks-sql-connector>=4,<5
+python-dotenv>=1,<2
+databricks-sdk>=0.19,<1

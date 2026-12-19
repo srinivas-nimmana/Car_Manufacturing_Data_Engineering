@@ -156,3 +156,57 @@ Useful documentation: https://code.visualstudio.com/docs/sourcecontrol/overview 
 ## 9. Before calling the project complete
 
 See project_docs/predeployment_validation.md for the requirement checklist, local tests, Databricks acceptance steps and known limitations. Company data and derived metrics must remain private unless sharing is authorized. Do not manufacture commit history; use real incremental commits for tested work and document any cloud failures/fixes.
+
+## Interactive Analytics Dashboard
+
+The project includes a read-only Streamlit dashboard connected
+to the Gold and Control layers.
+
+### Business Analytics
+- Production and sales KPIs
+- Revenue and discount analysis
+- Quality coverage and first-pass yield
+- Defects and rework analysis
+- Production-to-sale lead time
+- Cycle time and inventory aging proxy
+
+### Pipeline Monitoring
+- Day-over-day CDC reconciliation
+- Source, Silver and Gold reconciliation
+- Audit logs and replay monitoring
+- Quarantined records
+- Late-arriving dimensions and backfill evidence
+- Cloud cleaning audit
+
+### Run the Dashboard
+
+```bash
+pip install -r requirements-dashboard.txt
+python -m streamlit run dashboard/app.py
+```
+
+The dashboard supports a local reference-data preview and
+live Databricks connectivity.
+
+For detailed configuration, see [Dashboard Guide](dashboard/README.md).
+
+Original company datasets must be obtained through the
+authorized private delivery channel.
+
+## End-to-End Architecture
+
+```mermaid
+flowchart TD
+    A[Azure Storage - Source Data] --> B[Bronze Layer]
+    B --> C[Silver Layer - Cleaning and CDC]
+    C --> D[Gold Layer - Facts and Dimensions]
+    C --> E[Control Tables]
+    D --> F[Reconciliation]
+    E --> F
+    F --> E2[Audit and Success Evidence]
+    D --> G[Databricks SQL Warehouse]
+    E2 --> G
+    G --> H[Streamlit Dashboard]
+    H --> I[Business Analytics]
+    H --> J[Pipeline Monitoring]
+```
