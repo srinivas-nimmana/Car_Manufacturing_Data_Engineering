@@ -1,33 +1,47 @@
 # Databricks notebook source
 # Member 4: reconcile source -> Silver -> Gold, then publish results.
-from datetime import datetime
 from pyspark.sql import functions as F
-from logic import GOLD, ENTITY, assert_reconciled, apply_batch, key, metric_summary
+from logic import GOLD,ENTITY,apply_batch,metric_summary,utcnow,batch_order
+from reconciliation import canonical_cdc,evidence,CDC_SCHEMA,PRODUCTION_SCHEMA,SALES_SCHEMA,RUN_SCHEMA
 from runtime import config,state,read_rows,merge
 catalog,batch,folder=config(spark,dbutils)
 g=f"{catalog}.car_company_gold";c=f"{catalog}.car_company_control";bronze=f"{catalog}.car_company_bronze.raw_events"
 current=state(spark,catalog)
 gold={t:read_rows(spark,f"{g}.{t}") for t in GOLD}
-# Independently reconstruct accepted source state from immutable Bronze batches.
-# Include the current batch and any previously successful batches (also during replay).
-completed={r["batch_id"] for r in read_rows(spark,f"{c}.successful_batches")}|{batch}
-expected={s:[] for s in ENTITY}
-for b in ("day1","day2","day3"):
-    if b in completed:
-        raw=read_rows(spark,bronze,F.col("batch_id")==b)
-        assert raw,f"No Bronze rows for {b}"
-        expected,_,_,_=apply_batch(raw,expected)
-for source in ENTITY:
-    assert {key(source,r):(r["source_seq"],r["fingerprint"],r["is_deleted"]) for r in expected[source]}=={key(source,r):(r["source_seq"],r["fingerprint"],r["is_deleted"]) for r in current[source]}, f"Source/Silver mismatch: {source}"
-assert_reconciled(expected,gold)
-# Each current batch source count must match its latest classified audit.
+attempts=read_rows(spark,f"{c}.audit",F.col("batch_id")==batch)
+assert attempts,"Run Silver first"
+last=max(attempts,key=lambda r:(r["run_ts"],r["run_id"]))
+run_id=last["run_id"];now=utcnow()
+previous_success=read_rows(spark,f"{c}.successful_batches")
+completed={r["batch_id"] for r in previous_success}|{batch}
+ordered=batch_order(completed)
+as_of=",".join(ordered)
+expected={s:[] for s in ENTITY};cdc=[]
+for b in ordered:
+    raw=read_rows(spark,bronze,F.col("batch_id")==b)
+    assert raw,f"No Bronze rows for {b}"
+    expected,_,_,counts=apply_batch(raw,expected,applied_at=now)
+    cdc.extend(canonical_cdc(raw,counts,now))
+# Persist canonical source classifications by original load date.
+# Attempt audit remains separate: replays intentionally report skipped rows.
+merge(spark,f"{c}.cdc_reconciliation",cdc,CDC_SCHEMA,["batch_id","source","load_date"])
+p,s,problems=evidence(expected,current,gold,run_id,batch,as_of,now)
 raw_counts={r["source"]:r["count"] for r in spark.table(bronze).where(F.col("batch_id")==batch).groupBy("source").count().collect()}
-latest={}
-for r in read_rows(spark,f"{c}.audit",F.col("batch_id")==batch):
-    if r["source"] not in latest or r["run_ts"]>latest[r["source"]]["run_ts"]:latest[r["source"]]=r
-assert raw_counts and set(raw_counts)==set(latest),"Batch audit/source mismatch"
+latest={r["source"]:r for r in attempts if r["run_id"]==run_id}
+if not raw_counts or set(raw_counts)!=set(latest):problems.append("Batch audit/source mismatch")
 for source,count in raw_counts.items():
-    a=latest[source];assert count==a["received"]==sum(a[k] for k in ("inserted","updated","deleted_cancelled","invalid","duplicate","skipped"))
+    a=latest.get(source)
+    if a is None or count!=a["received"] or count!=sum(a[k] for k in ("inserted","updated","deleted_cancelled","invalid","duplicate","skipped")):problems.append("Attempt count mismatch: "+source)
+if any(r["status"]!="PASS" for r in cdc):problems.append("Canonical CDC count mismatch")
+# Evidence survives failed reconciliation and is readable in the control schema.
+merge(spark,f"{c}.production_reconciliation",[p],PRODUCTION_SCHEMA,["run_id"])
+merge(spark,f"{c}.sales_reconciliation",s,SALES_SCHEMA,["run_id","invoice_date","currency"])
+merge(spark,f"{c}.reconciliation_runs",[dict(run_id=run_id,requested_batch=batch,state_as_of=as_of,checked_at=now,
+      status="FAIL" if problems else "PASS",details="; ".join(problems) or "All checks passed")],RUN_SCHEMA,["run_id"])
+display(spark.table(f"{c}.production_reconciliation").where(F.col("run_id")==run_id))
+display(spark.table(f"{c}.sales_reconciliation").where(F.col("run_id")==run_id))
+display(spark.table(f"{c}.cdc_reconciliation").orderBy("load_date","batch_id","source"))
+assert not problems,"; ".join(problems)
 print("Reconciliation passed.",metric_summary(gold))
 display(spark.sql(f"""
 SELECT COUNT(*) AS completed_order_rows, SUM(units_produced) AS production_volume,
@@ -104,8 +118,22 @@ WHERE COALESCE(s.sold_units,0)<=0 AND c.completion_date<=a.as_of_date
 """))
 display(spark.sql(f"SELECT * FROM {c}.audit WHERE batch_id='{batch}' ORDER BY source,run_ts"))
 display(spark.sql(f"SELECT * FROM {c}.quarantine"))
-merge(spark,f"{c}.watermarks",
-      [dict(source=s,last_observed_seq=max((r["source_seq"] for r in current[s]),default=0),successful_batch=batch) for s in ENTITY],
-      "source STRING, last_observed_seq LONG, successful_batch STRING",["source"])
-merge(spark,f"{c}.successful_batches",[dict(batch_id=batch,completed_at=datetime.utcnow(),status="SUCCESS")],
-      "batch_id STRING, completed_at TIMESTAMP, status STRING",["batch_id"])
+# Advance per-source high-watermarks only after all reconciliation/KPI checks pass.
+# The per-business-key sequence and tombstones are the actual replay guards;
+# a source-wide maximum must never reject a valid late change for another key.
+old_watermarks={r["source"]:r for r in read_rows(spark,f"{c}.watermarks")}
+marks=[]
+finished=utcnow()
+for source in ENTITY:
+    maximum=max((r["source_seq"] for r in current[source]),default=0)
+    old=old_watermarks.get(source)
+    if old:assert maximum>=old["last_observed_seq"],"Source watermark regressed"
+    last_versions=sorted((r["batch_id"] for r in current[source] if r["source_seq"]==maximum))
+    marks.append(dict(source=source,last_observed_seq=maximum,last_source_batch_id=last_versions[-1] if last_versions else None,
+                      last_checked_batch=batch,last_run_id=run_id,checked_at=finished))
+merge(spark,f"{c}.watermarks",marks,
+      "source STRING, last_observed_seq LONG, last_source_batch_id STRING, last_checked_batch STRING, last_run_id STRING, checked_at TIMESTAMP",["source"])
+old_batch=next((r for r in previous_success if r["batch_id"]==batch),None)
+merge(spark,f"{c}.successful_batches",[dict(batch_id=batch,first_completed_at=old_batch["first_completed_at"] if old_batch else finished,
+      last_verified_at=finished,last_run_id=run_id,status="SUCCESS")],
+      "batch_id STRING, first_completed_at TIMESTAMP, last_verified_at TIMESTAMP, last_run_id STRING, status STRING",["batch_id"])
