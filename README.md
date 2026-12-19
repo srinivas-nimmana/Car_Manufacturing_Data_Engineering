@@ -1,6 +1,6 @@
-# ABC Motors — company-data implementation
+# ABC Motors — company-data implementation (pre-deployment hardened)
 
-This is the updated project for the actual company-supplied **Car Manufacturing Use cases.zip**. The data files and company Day 2/3 README files are copied unchanged into day1/day2/day3 folders. The implementation uses real supplied synthetic records, not the previous hand-made demo. Source document is retained in docs/.
+This is the updated project for the actual company-supplied **Car Manufacturing Use cases.zip**. The data files and company Day 2/3 README files are copied unchanged into day1/day2/day3 folders. The implementation uses real supplied synthetic records, not the previous hand-made demo. Source document is retained privately in docs/. See [data model and audit dictionary](project_docs/data_model.md), [acceptance and cloud cleaning guide](project_docs/predeployment_validation.md) and [cloud validation SQL](project_docs/cloud_checks.sql).
 
 ## 1. Important findings from the supplied files
 
@@ -53,10 +53,10 @@ Download/extract the project and open its root folder in VS Code. Python standar
 
 ```powershell
 python --version
-python tests/test_pipeline.py
+python tests/run_all.py
 ```
 
-Expected final lines: PASS for actual Day 1/Day 2/Day 3, CDC expected counts, Day 3 15 sales, replay, validation, and unknown/backfill. The original raw files are not mutated; artificial invalid and duplicate rows are created only in test memory.
+Expected final lines: PASS for all five local acceptance suites: actual company batches, audit columns, detailed reconciliation (including deliberate failure tests), controlled late-reference CSV/backfill, cleaning, and replay. Cloud Spark/Delta tests remain pending. The original raw files are not mutated; artificial invalid and duplicate rows are created only in test memory.
 
 The reference outputs are in results/company_kpis.csv and results/company_audit.csv. They were computed locally from the supplied input and can be compared against the cloud output.
 
@@ -76,7 +76,7 @@ Use a company-approved Databricks workspace with Unity Catalog, an existing cata
 7. Configure one Databricks job with four notebook tasks in that dependency order and catalog/batch task parameters; run one batch at a time (max concurrent = 1).
 8. Use the final report notebook result grids/charts, or use the same SQL queries in a simple SQL dashboard. No extra app is required.
 
-The code uses Python for small supplied records and Delta tables/SQL for cloud persistence/reporting. Gold reconstructs a small desired snapshot from latest Silver state and Delta MERGE inserts/updates/deletes active facts. It is safe to rerun, but is not a distributed production-scale design or atomic multi-table publish service.
+The Silver notebook performs PySpark DataFrame normalization in the cloud, then uses small-record Python typed validation and per-key CDC logic. Delta tables/SQL persist/report the result. Audit timestamps and content hashes are persisted; unchanged Gold rows are not rewritten on replay. The runtime rejects mismatched pre-existing table schemas; use clean dedicated project schemas if an older demo was already deployed. Gold reconstructs a small desired snapshot from latest Silver state and Delta MERGE inserts/updates/deletes active facts. It is safe to rerun, but is not a distributed production-scale design or atomic multi-table publish service.
 
 ## 6. What each notebook does
 
@@ -85,14 +85,14 @@ Reads only the exact supplied files for each batch. Records input file, source, 
 
 ### 02 — Silver (Member 2)
 Validates VIN format/length, keys, status, dates, numbers, amounts and INR currency. The actual file columns are mapped to typed columns. Separates invalid rows and duplicates. Applies insert/update/delete using per-key change_timestamp, preserves tombstones and lineage, and rejects conflicting changes. Audit classifies source operation counts, including skipped/stale on replay. Day 1 quality missing stays NULL.
-Reference records use the supplied files; no fabricated defect master or new dimension sources are required.
+Reference records use the supplied files; no fabricated defect master or new dimension sources are required. A genuine delayed master can be ingested as a reference-only immutable ref_YYYYMMDDHHMMSS batch after Day 1, with explicit UTC version time. See project_docs/predeployment_validation.md.
 
 ### 03 — Gold (Member 3)
 Uses exactly Dim_Date, Dim_Vehicle, Dim_Plant, Dim_Dealer and Dim_Defect, plus Fact_Production and Fact_Sales. Date and vehicle are shared by both facts. Dimensions are merged first. Unknown stable IDs protect missing references; when a reference becomes known, rebuilding the snapshot and MERGE backfills affected keys. The two fact keys are the company keys. In-progress/deleted orders and deleted invoices are excluded. Silver keeps original fact detail and Bronze keeps change history. A Gold physical DELETE is produced by MERGE when the key is no longer active in current Silver.
 No separate inspection-level file is available, so detailed inspection aggregation is not claimed; supplied CDC quality measures are already at production/order grain.
 
 ### 04 — Reconciliation and reporting (Member 4)
-Reconstructs source latest state from raw accepted Bronze batches, compares state keys and versions with Silver, and reconciles completed production count/units/hours and sales count/units/monetary totals by invoice date/currency. Checks Gold business-key uniqueness and all dimension references. Compares raw batch counts with audit classification totals. Publishes checkpoint only after checks/reports pass. Verify any failed job in Databricks job logs; retry same immutable input. Reports all required KPIs and source change counts.
+Reconstructs source latest state from raw accepted Bronze batches, compares state keys and versions with Silver, and reconciles completed production count/units/hours and sales count/units/monetary totals by invoice date/currency. Checks Gold business-key uniqueness, row-level business values and dimension references. Persists canonical CDC, production_reconciliation, sales_reconciliation and PASS/FAIL evidence in the control schema. Compares raw batch counts with per-attempt audit classification totals. Publishes monotonic progress watermarks and success checkpoints only after checks/reports pass. Verify any failed job in Databricks job logs; retry same immutable input. Reports all required KPIs and source change counts.
 
 ## 7. Expected verified company results
 
@@ -139,9 +139,9 @@ Copy the extracted project contents into that clone. If the repo already has wor
 
 ```powershell
 git switch -c company-data-update
-python tests/test_pipeline.py
+python tests/run_all.py
 git status
-git add notebooks/ tests/ README.md .gitignore
+git add notebooks/ tests/ project_docs/ README.md .gitignore
 git diff --cached --stat
 git commit -m "Adapt pipeline to company Day 1-3 data"
 git push -u origin company-data-update
@@ -152,3 +152,7 @@ If still empty, initial team lead can commit and then `git branch -M main` and `
 Each team member should pull main, create a branch (member1-bronze, member2-silver, member3-gold, member4-integration), commit their updated files, push the branch and open a PR. Merge after the local tests pass and cloud notebook run is verified.
 
 Useful documentation: https://code.visualstudio.com/docs/sourcecontrol/overview ; https://learn.microsoft.com/en-us/azure/databricks/repos/git-operations-with-repos ; https://learn.microsoft.com/en-us/azure/databricks/volumes/volume-files ; https://learn.microsoft.com/en-us/azure/databricks/delta/merge .
+
+## 9. Before calling the project complete
+
+See project_docs/predeployment_validation.md for the requirement checklist, local tests, Databricks acceptance steps and known limitations. Company data and derived metrics must remain private unless sharing is authorized. Do not manufacture commit history; use real incremental commits for tested work and document any cloud failures/fixes.

@@ -27,10 +27,10 @@ COLUMNS_CDC = {
  "production":"batch_id change_timestamp operation production_order_id vin plant_code completion_date units_produced actual_hours rework_hours defect_count primary_defect_code first_pass_flag",
  "sales":"batch_id change_timestamp operation invoice_id invoice_line_no vin dealer_code invoice_date units_sold gross_amount discount_amount net_sales_amount currency"
 }
-META = "source_seq LONG, change_timestamp TIMESTAMP, op STRING, is_deleted BOOLEAN, raw_id STRING, batch_id STRING, fingerprint STRING"
-RAW_SCHEMA = "raw_id STRING, source STRING, batch_id STRING, input_file STRING, row_number LONG, raw_payload STRING"
-ERROR_SCHEMA = "raw_id STRING, source STRING, batch_id STRING, raw_payload STRING, reason STRING"
-AUDIT_SCHEMA = "run_id STRING, run_ts TIMESTAMP, batch_id STRING, source STRING, received LONG, inserted LONG, updated LONG, deleted_cancelled LONG, invalid LONG, duplicate LONG, skipped LONG"
+META = "source_seq LONG, change_timestamp TIMESTAMP, op STRING, is_deleted BOOLEAN, raw_id STRING, batch_id STRING, fingerprint STRING, source_file STRING, source_row_number LONG, source_ingested_at TIMESTAMP, source_payload_hash STRING, created_at TIMESTAMP, updated_at TIMESTAMP"
+RAW_SCHEMA = "raw_id STRING, source STRING, batch_id STRING, input_file STRING, row_number LONG, raw_payload STRING, payload_hash STRING, ingested_at TIMESTAMP"
+ERROR_SCHEMA = "raw_id STRING, source STRING, batch_id STRING, raw_payload STRING, reason STRING, input_file STRING, row_number LONG, payload_hash STRING, ingested_at TIMESTAMP, quarantined_at TIMESTAMP"
+AUDIT_SCHEMA = "run_id STRING, run_ts TIMESTAMP, batch_id STRING, source STRING, source_file STRING, load_date DATE, attempt_date DATE, quarantined LONG, received LONG, inserted LONG, updated LONG, deleted_cancelled LONG, invalid LONG, duplicate LONG, skipped LONG"
 GOLD = {
  "Dim_Date": (["date_key"], "date_key INT, full_date DATE, day INT, month INT, quarter INT, year INT, week INT, day_name STRING"),
  "Dim_Vehicle": (["vehicle_key"], "vehicle_key STRING, vin STRING, model_code STRING, model_name STRING, variant STRING, fuel_type STRING, model_year INT"),
@@ -45,23 +45,52 @@ def fields(schema):
 def digest(*parts):
     return hashlib.sha256(json.dumps(parts,default=str,ensure_ascii=False).encode()).hexdigest()
 def serial(obj): return json.dumps(obj,sort_keys=True,default=str,ensure_ascii=False)
+def is_reference_batch(batch):
+    if not re.fullmatch(r"ref_[0-9]{14}",batch):return False
+    try:datetime.strptime(batch[4:],"%Y%m%d%H%M%S")
+    except ValueError:return False
+    return True
+def batch_order(batches):
+    known=set(batches)
+    base=[b for b in ("day1","day2","day3") if b in known]
+    refs=sorted(b for b in known if is_reference_batch(b))
+    if set(base+refs)!=known:raise ValueError("Unsupported batch")
+    # References are independently versioned; fact validation never rejects missing references.
+    return base+refs
 def file_contract(batch):
     if batch=="day1":return {s:(v[0],set(COLUMNS_DAY1[s].split())) for s,v in ENTITY.items()}
     if batch in ("day2","day3"):return {s:(f"fact_{s}_{batch}_incremental.csv",set(COLUMNS_CDC[s].split())) for s in ("production","sales")}
-    raise ValueError("Select day1, day2 or day3")
-def load_raw(folder,batch):
-    folder=Path(folder);rows=[]
-    for source,(filename,required) in file_contract(batch).items():
+    if is_reference_batch(batch):return {s:(ENTITY[s][0],set(COLUMNS_DAY1[s].split())) for s in ("vehicle","model","plant","dealer","calendar")}
+    raise ValueError("Select day1, day2, day3 or ref_YYYYMMDDHHMMSS")
+def utcnow():return datetime.now(timezone.utc).replace(tzinfo=None)
+def load_raw(folder,batch,ingested_at=None):
+    folder=Path(folder);rows=[];ingested_at=ingested_at or utcnow()
+    contract=file_contract(batch)
+    if is_reference_batch(batch):
+        unexpected={p.name for p in folder.glob("*.csv")}-{name for name,_ in contract.values()}
+        if unexpected:raise ValueError("Reference load contains non-reference files: "+str(unexpected))
+    for source,(filename,required) in contract.items():
         path=folder/filename
+        if is_reference_batch(batch) and not path.exists():continue
         with path.open(encoding="utf-8-sig",newline="") as f:
             reader=csv.DictReader(f)
             if not required.issubset(reader.fieldnames or []):
                 raise ValueError(f"{filename} missing required columns: {required-set(reader.fieldnames or [])}")
             for i,record in enumerate(reader,1):
                 if None in record:record["_extra_unmapped_values"]=record.pop(None)
-                rows.append(dict(raw_id=digest(batch,source,filename,i),source=source,batch_id=batch,input_file=filename,row_number=i,raw_payload=serial(record)))
+                payload=serial(record)
+                rows.append(dict(raw_id=digest(batch,source,filename,i),source=source,batch_id=batch,input_file=filename,row_number=i,raw_payload=payload,payload_hash=digest(payload),ingested_at=ingested_at))
     if not rows:raise ValueError("No source records")
     return rows
+def standardize_payload(obj):
+    """Same simple text cleanup that cloud_clean.py performs in Spark."""
+    result={}
+    for name,val in obj.items():
+        if isinstance(val,str):
+            val=val.strip() or None
+            if val is not None and (name.endswith("_code") or name in ("vin","currency","status","operation","invoice_id","production_order_id")):val=val.upper()
+        result[name]=val
+    return result
 def parse_value(name,typ,value):
     if value is None or str(value).strip()=="":return None
     if typ.startswith("DECIMAL"):
@@ -83,12 +112,15 @@ def parse_value(name,typ,value):
     if name=="status":txt=txt.replace(" ","_")
     return txt
 def normalize(raw):
-    s=raw["source"];batch=raw["batch_id"];obj=json.loads(raw["raw_payload"])
+    s=raw["source"];batch=raw["batch_id"];obj=standardize_payload(json.loads(raw.get("clean_payload") or raw["raw_payload"]))
     _,keys,schema=ENTITY[s]
     if "_extra_unmapped_values" in obj:raise ValueError("Extra CSV values without header")
     data=dict(obj)
-    if batch=="day1":
-        op="INSERT";seq=0;ts=None
+    if batch=="day1" or is_reference_batch(batch):
+        if is_reference_batch(batch):
+            if s not in ("vehicle","model","plant","dealer","calendar"):raise ValueError("Reference-only batch")
+            ts=datetime.strptime(batch[4:],"%Y%m%d%H%M%S");seq=int((ts-datetime(1970,1,1)).total_seconds()*1000000);op="UPSERT"
+        else:op="INSERT";seq=0;ts=None
         if s=="plant": data["capacity"]=obj["daily_capacity_units"]
         if s=="sales":
             data["units_sold"]=obj["quantity"];data["gross_amount"]=obj["gross_sales_amount"]
@@ -140,11 +172,12 @@ def normalize(raw):
     fp=digest(serial(row),op,seq)
     return dict(row,source_seq=seq,change_timestamp=ts,op=op,is_deleted=(op=="DELETE"),raw_id=raw["raw_id"],batch_id=batch,fingerprint=fp)
 def key(source,row):return tuple(row[k] for k in ENTITY[source][1])
-def apply_batch(raws,previous):
+def apply_batch(raws,previous,applied_at=None):
+    applied_at=applied_at or utcnow()
     state={s:{key(s,r):dict(r) for r in previous.get(s,[])} for s in ENTITY}
     dirty={s:{} for s in ENTITY};errors=[];audits={};groups={}
     def reject(raw,reason):
-        errors.append({**{k:raw[k] for k in ("raw_id","source","batch_id","raw_payload")},"reason":reason})
+        errors.append({**{k:raw.get(k) for k in ("raw_id","source","batch_id","raw_payload","input_file","row_number","payload_hash","ingested_at")},"reason":reason,"quarantined_at":applied_at})
     for raw in raws:
         s=raw["source"]
         a=audits.setdefault(s,dict(received=0,inserted=0,updated=0,deleted_cancelled=0,invalid=0,duplicate=0,skipped=0))
@@ -181,8 +214,9 @@ def apply_batch(raws,previous):
                 r["actual_completion"]=old["actual_completion"]
         # Audit operation exactly as company README specifies, not Silver row physical action.
         if r["op"]=="DELETE" or r.get("status")=="CANCELLED":a["deleted_cancelled"]+=1
-        elif r["op"]=="UPDATE":a["updated"]+=1
+        elif r["op"]=="UPDATE" or (r["op"]=="UPSERT" and old and not old["is_deleted"]):a["updated"]+=1
         else:a["inserted"]+=1
+        r.update(source_file=raw["input_file"],source_row_number=raw["row_number"],source_ingested_at=raw.get("ingested_at"),source_payload_hash=digest(raw["raw_payload"]),created_at=old["created_at"] if old else applied_at,updated_at=applied_at)
         state[s][k]=r;dirty[s][k]=r
     return ({s:list(v.values()) for s,v in state.items()},
             {s:list(v.values()) for s,v in dirty.items()},errors,audits)
