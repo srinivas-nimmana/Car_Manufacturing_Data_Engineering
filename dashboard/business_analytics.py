@@ -14,6 +14,10 @@ def money(value, currency):
     return "N/A" if pd.isna(value) else f"{currency} {float(value):,.2f}"
 
 
+def percent(value):
+    return number(value, 2) + "%" if pd.notna(value) else "N/A"
+
+
 def row(frame):
     return frame.iloc[0].to_dict() if not frame.empty else {}
 
@@ -74,6 +78,32 @@ def render(data):
     c.metric("First-pass yield (inspected)", number(production.get("first_pass_yield_pct_known"), 2) + "%" if pd.notna(production.get("first_pass_yield_pct_known")) else "N/A")
     d.metric("Average selling price", money(sale.get("avg_selling_price"), currency or ""))
     st.caption("First-pass yield uses only orders with supplied quality evidence; missing inspection data is not treated as a pass or failure.")
+
+    with st.expander("Additional business KPIs", expanded=True):
+        a, b, c, d = st.columns(4)
+        a.metric("Gross revenue", money(sale.get("gross_revenue"), currency or ""))
+        b.metric("Total discount", money(sale.get("total_discount"), currency or ""))
+        c.metric("Discount rate", percent(sale.get("discount_rate_pct")))
+        d.metric("Sales realization", percent(sale.get("sales_realization_pct")))
+        a, b, c, d = st.columns(4)
+        a.metric("Known defect count", number(production.get("known_defects")))
+        b.metric("Known rework hours", number(production.get("known_rework_hours"), 2))
+        c.metric("Defects / 100 inspected units", number(production.get("defects_per_100_inspected"), 2))
+        d.metric("Rework hours / inspected unit", number(production.get("rework_per_inspected_vehicle"), 2))
+        st.caption("All-production defect and rework rates: " +
+                   number(production.get("defects_per_100_all"), 2) + " defects / 100 units, " +
+                   number(production.get("rework_per_vehicle_all"), 2) +
+                   " rework hours / unit. N/A means inspection coverage is incomplete or the denominator is empty.")
+        operational = row(data["15_operational_kpis"])
+        a, b, c, d = st.columns(4)
+        a.metric("Average cycle hours (known)", number(production.get("avg_cycle_hours_known"), 2))
+        b.metric("Average production-to-sale days", number(operational.get("avg_lead_days"), 2))
+        c.metric("Unsold completed VINs", number(operational.get("unsold_vins")))
+        d.metric("Average unsold aging (days)", number(operational.get("avg_unsold_age_days"), 2))
+        st.caption("Cycle time includes " + number(production.get("cycle_hours_coverage_count")) +
+                   " completed records with precise timestamps. Lead time includes " +
+                   number(operational.get("matched_vins")) +
+                   " matched VINs without returns. Aging is a proxy at the latest transaction date, not a live physical inventory count. These operational metrics span all supported currencies.")
 
     production_tab, sales_tab, history_tab = st.tabs(["Production", "Sales", "Batch progression"])
     with production_tab:

@@ -4,7 +4,7 @@ A separate, read-only Streamlit presentation layer for the existing data enginee
 
 ## What it displays
 
-- Business overview: production orders and units, hours/unit, inspection coverage and known-only first-pass yield, active invoice lines, revenue and selling price (currency-specific), plant/model/dealer/region and date breakdowns, historical snapshots.
+- Business overview: production orders and units, hours/unit, inspection coverage and known-only first-pass yield, active invoice lines, revenue and selling price (currency-specific), plant/model/dealer/region and date breakdowns, historical snapshots; gross revenue, discount, sales realization, known defects/rework, known cycle time, matched production-to-sale lead time and unsold aging proxy.
 - Pipeline monitoring: canonical CDC accounting by batch/source/load date; source/Silver/Gold production and sales reconciliation; run/attempt and checkpoint evidence; replay skips; quarantine summary; unresolved references; controlled backfills; cloud cleaning audit.
 - Two modes: **Local preview** reconstructs the company reference data using the existing pure-Python pipeline functions; **Live Databricks** queries deployed Gold/control tables. Preview timestamps are simulated and the preview is not independent cloud reconciliation. No cloud cleaning or backfill history is fabricated.
 
@@ -14,14 +14,13 @@ Extract the delivery ZIP into a temporary folder. In VS Code open the existing p
 
 ```powershell
 git status
-git switch main
-git pull --ff-only origin main
-git switch -c streamlit-dashboard
+git switch dashboard-and-demo
+git pull --ff-only origin dashboard-and-demo
 ```
 
 If you have uncommitted work, first commit or safely preserve it on its own branch. Do not discard changes. If a dashboard SQL enhancement branch is already under review, coordinate with the team and branch from the appropriate current branch instead.
 
-Copy the ZIP's dashboard/ and requirements-dashboard.txt to the project root. Merge the project_docs/dashboard_queries/ subfolder into existing project_docs/. If the previous 14 SQL queries are present, the supplied copies are identical; do not replace unrelated docs. Leave notebooks, data, tests and the existing root README unchanged.
+Copy the ZIP's dashboard/ and requirements-dashboard.txt to the project root. Merge the project_docs/dashboard_queries/ subfolder into existing project_docs/. The operational KPI update replaces queries 01 and 02 and adds query 15; do not replace unrelated docs. Leave notebooks, data, tests and the existing root README unchanged.
 
 ## 2. Run from VS Code (Windows PowerShell)
 
@@ -34,7 +33,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run dashboard/app.py
 ```
 
-Your browser should open the URL printed by Streamlit (normally http://localhost:8501). Keep the terminal running. Stop with Ctrl+C. Select Local preview and switch between Business overview and Pipeline monitoring. The supplied reference files must remain at data/day1, data/day2, data/day3. Check Day 3 totals before using live mode: 19 completed orders, 19 units, 15 active invoice lines, INR 22,059,000 net revenue, 21.05% quality coverage and 25% known-only first-pass yield. Tick the replay option to see Day 2 reprocessing after Day 3: 7 skipped records, unchanged Gold totals and unchanged canonical batch progression.
+Your browser should open the URL printed by Streamlit (normally http://localhost:8501). Keep the terminal running. Stop with Ctrl+C. Select Local preview and switch between Business overview and Pipeline monitoring. The supplied reference files must remain at data/day1, data/day2, data/day3. Check Day 3 totals before using live mode: 19 completed orders, 19 units, 15 active invoice lines, INR 22,059,000 net revenue, 21.05% quality coverage, 25% known-only first-pass yield, 9.67 days average lead time, 62.06 known cycle hours, 4 unsold completed VINs and 19.25 days average unsold age proxy. Tick the replay option to see Day 2 reprocessing after Day 3: 7 skipped records, unchanged Gold totals and unchanged canonical batch progression.
 
 ## 3. Connect to the deployed cloud project (when ready)
 
@@ -62,9 +61,9 @@ git add dashboard/ project_docs/dashboard_queries/ requirements-dashboard.txt
 git diff --cached --stat
 git status --short
 git commit -m "Add read-only manufacturing KPI and pipeline monitoring dashboard"
-git push -u origin streamlit-dashboard
+git push origin dashboard-and-demo
 ```
-If .env exists, git check-ignore must confirm it is ignored. Review the staged files; neither .env nor company data should be staged. Open a GitHub pull request from streamlit-dashboard to main after the tests/screenshots have been checked. Resolve permissions using the correct account and repository access, not by sharing credentials. Commit further real improvements as you make and test them.
+If .env exists, git check-ignore must confirm it is ignored. Review the staged files; neither .env nor company data should be staged. Open a GitHub pull request from dashboard-and-demo to main after the tests/screenshots have been checked. Resolve permissions using the correct account and repository access, not by sharing credentials. Commit further real improvements as you make and test them.
 
 ## Source map
 
@@ -75,9 +74,9 @@ If .env exists, git check-ignore must confirm it is ignored. Review the staged f
 - pipeline_monitoring.py: control-table evidence and reconciliation displays.
 - test_dashboard.py: tests on actual supplied reference data and SQL guards.
 - .env.example: credentials-free connection template.
-- project_docs/dashboard_queries/: 14 fixed SELECT/CTE SQL datasets.
+- project_docs/dashboard_queries/: 15 fixed SELECT/CTE SQL datasets.
 - requirements-dashboard.txt: isolated dashboard dependencies.
 
 ## Validation scope
 
-The automated local tests cover all 14 query datasets using SQLite, expected reference totals, Day 2 replay after Day 3, reconciliation and query guards. The dashboard itself must be launched and checked in your local browser. Live SQL execution must be checked against the deployed Databricks warehouse. No fabricated cloud validation is claimed.
+The automated local tests cover all 15 query datasets using SQLite, expected reference totals, Day 2 replay after Day 3, reconciliation and query guards. The dashboard itself must be launched and checked in your local browser. Live SQL execution must be checked against the deployed Databricks warehouse. No fabricated cloud validation is claimed.

@@ -37,6 +37,13 @@ def build_preview(replay=False):
         conn.execute("ATTACH DATABASE ':memory:' AS control")
         conn.create_function("TRY_DIVIDE", 2, lambda x, y: None if x is None or y in (None, 0) else x/y)
 
+        def datediff(end, start):
+            if end is None or start is None:
+                return None
+            return (date.fromisoformat(str(end)[:10]) - date.fromisoformat(str(start)[:10])).days
+
+        conn.create_function("DATEDIFF", 2, datediff)
+
         def create(schema, name, definition):
             columns = fields(definition)
             types = []

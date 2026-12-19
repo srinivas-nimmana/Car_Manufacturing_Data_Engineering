@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 QUERY_DIR = ROOT / "project_docs" / "dashboard_queries"
 BUSINESS = (
     "01_production_kpis", "02_sales_kpis", "03_production_breakdown",
-    "04_sales_breakdown", "05_batch_progress",
+    "04_sales_breakdown", "05_batch_progress", "15_operational_kpis",
 )
 MONITORING = (
     "06_latest_attempt_status", "07_cdc_operations",

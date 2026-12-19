@@ -29,6 +29,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(s.net_revenue, 22059000)
         self.assertEqual(self.first["10_quarantine_summary"].iloc[0].quarantined_rows, 0)
 
+    def test_additional_kpis(self):
+        p = self.first["01_production_kpis"].iloc[0]
+        s = self.first["02_sales_kpis"].iloc[0]
+        o = self.first["15_operational_kpis"].iloc[0]
+        self.assertEqual(p.known_defects, 5)
+        self.assertEqual(p.known_rework_hours, 7.5)
+        self.assertAlmostEqual(p.avg_cycle_hours_known, 62.06)
+        self.assertEqual(p.cycle_hours_coverage_count, 17)
+        self.assertIsNone(p.defects_per_100_all)
+        self.assertIsNone(p.rework_per_vehicle_all)
+        self.assertEqual(s.gross_revenue, 22750000)
+        self.assertEqual(s.total_discount, 691000)
+        self.assertAlmostEqual(s.discount_rate_pct, 3.04)
+        self.assertAlmostEqual(o.avg_lead_days, 9.67)
+        self.assertEqual(o.matched_vins, 15)
+        self.assertEqual(o.unsold_vins, 4)
+        self.assertAlmostEqual(o.avg_unsold_age_days, 19.25)
+        self.assertTrue(self.first["15_operational_kpis"].equals(self.replay["15_operational_kpis"]))
+
     def test_historical_snapshots(self):
         h = self.replay["05_batch_progress"]
         self.assertEqual(h.completed_orders.tolist(), [18, 20, 19])
