@@ -1,0 +1,16 @@
+PASS 01_production_kpis.sql row count 1
+PASS 02_sales_kpis.sql row count 1
+PASS 03_production_breakdown.sql row count 19
+PASS 04_sales_breakdown.sql row count 15
+PASS 05_batch_progress.sql row count 3
+PASS 06_latest_attempt_status.sql row count 1
+PASS 07_cdc_operations.sql row count 11
+PASS 08_latest_production_reconciliation.sql row count 1
+PASS 09_latest_sales_reconciliation.sql row count 12
+PASS 10_quarantine_summary.sql row count 1
+PASS 11_audit_attempts.sql row count 13
+PASS 12_reference_issues.sql row count 1
+PASS 13_dimension_backfills.sql row count 0
+PASS 14_cleaning_audit.sql row count 0
+PASS: actual reference data reproduced including Day 2 replay after Day 3; quality coverage and historical snapshots verified.
+NOTE: SQLite-compatible query smoke test using generated local state and TRY_DIVIDE adapter. Actual Databricks SQL warehouse execution is pending; empty Spark normalization/backfill tables use declared schemas only.
