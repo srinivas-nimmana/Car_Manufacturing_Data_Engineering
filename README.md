@@ -193,6 +193,8 @@ For detailed configuration, see [Dashboard Guide](dashboard/README.md).
 Original company datasets must be obtained through the
 authorized private delivery channel.
 
+Deployed on Azure Databricks, validated Day 1-3.
+
 ## End-to-End Architecture
 
 ```mermaid
